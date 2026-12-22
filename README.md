@@ -5,8 +5,10 @@
 공부 시간 **기록** → 필기·녹음 **AI 가공** → 퀴즈·플래시카드 **복습**이 한 앱에서 이어지도록 만드는 학습 앱입니다.
 필기 사진, PDF, 강의 녹음을 올리면 AI가 요약·퀴즈·아바타 설명으로 바꿔 줍니다.
 
-> **현재 상태**: 초기 세팅까지 끝난 단계입니다. 세 앱 모두 lint · typecheck · test가 돌아가는 최소 뼈대(앱 하단 탭 5개 빈 화면, `GET /api/v1/health`, `GET /internal/v1/health`)만 있고 기능 코드는 아직 없습니다.
-> `infra/docker-compose.yml`(로컬 MongoDB · Azurite)은 아직 없어 아래 `docker compose` 명령은 나중에 사용할 수 있습니다.
+> **수상**: 2026 한국디지털콘텐츠학회 추계 대학생논문경진대회 동상 (NoteLink 설계 논문)
+>
+> **현재 상태**: 모바일 앱 · NestJS API · FastAPI AI 서버의 주요 기능이 구현되어 있습니다. 모바일 앱 하단 탭 5개(홈 · 노트 · 퀴즈 · 스터디룸 · 프로필)에서 공부 시간 측정과 목표, 손글씨 · 문서 · 녹음 노트의 AI 정리, 퀴즈 · 플래시카드 복습, 화상 · 음성 스터디룸, 친구 · 알림 · 포인트 상점을 씁니다.
+> `infra/docker-compose.yml`은 아직 없어 로컬 MongoDB는 직접 띄워 사용합니다(4장 「프로젝트 실행」).
 
 ---
 
@@ -25,13 +27,16 @@
 
 ### AI 서비스
 
-| 기능                            | 서비스                             |
-| ------------------------------- | ---------------------------------- |
-| 요약 · 퀴즈 · AI 설명           | Claude Opus 5.5                    |
-| 필기 사진 · PDF 읽기            | Claude (이미지 · PDF 직접 입력)    |
-| 필기 인식 보조 (테스트 후 결정) | Azure AI Document Intelligence     |
-| 음성 인식                       | Azure AI Speech (단어별 시간 정보) |
-| 음성 합성 · 아바타 입 모양      | Azure AI Speech (TTS + viseme)     |
+| 기능 | 서비스 |
+| --- | --- |
+| 노트 정리 · 퀴즈 생성 · 녹음 정리 · 아바타 설명 | Claude (Sonnet 5.5 · Haiku 5.5) 또는 학교 LLM (gemma-4-26b · qwen-27b) |
+| 필기 · 문서 글자 인식 (OCR) | Azure AI Document Intelligence (`prebuilt-read` · `prebuilt-layout`) |
+| 노트 · 녹음 조각 임베딩 | Voyage (`voyage-4`) |
+| 음성 인식 (단어별 시간 정보) | Azure AI Speech |
+| 퀴즈 음성 듣기 (TTS) | 기기 음성 합성 (`expo-speech`) |
+| 아바타 입 모양 (립싱크) | 단어 시각과 한글 모음으로 앱에서 계산 |
+
+LLM은 `apps/ai/.env.production`의 `LLM_PROVIDER`(`school` · `claude`)로 고르며, Claude 비용 상한(`CLAUDE_BUDGET_USD`)에 닿으면 학교 LLM으로 넘깁니다.
 
 ---
 
@@ -41,7 +46,7 @@
 모바일 앱 ──REST · Socket.IO──▶ NestJS 서버 ──▶ MongoDB Atlas
    │                              │  ▲
    │                              ▼  │ (ai_jobs만)
-   │                           FastAPI ──▶ Claude · Azure Speech
+   │                           FastAPI ──▶ LLM(Claude · 학교 LLM) · Azure Speech · Document Intelligence · Voyage
    ├── 사진·녹음·PDF 직접 업로드 ──▶ Azure Blob Storage
    └── 캠·음성 ─────────────────▶ LiveKit Cloud (입장 토큰은 NestJS가 발급)
 ```
@@ -60,21 +65,21 @@
 NoteLink/
 ├─ apps/
 │  ├─ mobile/                 # Expo (React Native) 앱
-│  │  ├─ app/                 #   expo-router 화면: (auth) · (tabs) · shop
+│  │  ├─ app/                 #   expo-router 화면: (auth) · (tabs)(홈 · 노트 · 퀴즈 · 스터디룸 · 프로필) · 스터디룸 · 노트 보기 · 퀴즈 풀이 · 상점 등
 │  │  ├─ src/
-│  │  │  ├─ features/         #   auth, session, content, quiz, social, reward, calendar, progress
+│  │  │  ├─ features/         #   auth, session, content, quiz, studyroom, chat, social,
+│  │  │  │                    #   reward, calendar, progress, notifications, profile, tutor
 │  │  │  ├─ components/  hooks/  stores/
-│  │  │  ├─ lib/              #   api, upload(Blob 업로드), socket
-│  │  │  ├─ theme/            #   색·글꼴·간격 토큰 (Noto Sans KR)
-│  │  │  └─ i18n/             #   한·영·일·중
+│  │  │  ├─ lib/              #   api, upload(Blob 업로드), socket, livekit, push
+│  │  │  └─ theme/            #   색·글꼴·간격 토큰 (Pretendard)
 │  │  └─ assets/
 │  ├─ api/                    # NestJS 서버
 │  │  ├─ src/
-│  │  │  ├─ config/  common/  migrations/
-│  │  │  ├─ modules/          #   auth, session, content, ai, quiz, social, studyroom,
-│  │  │  │                    #   reward, calendar, progress, notification, upload
+│  │  │  ├─ config/  common/  migrations/  health/
+│  │  │  ├─ modules/          #   auth, users, session, content, ai, quiz, studyroom, social,
+│  │  │  │                    #   reward, calendar, timetable, progress, notification, mail, upload
 │  │  │  ├─ realtime/         #   Socket.IO 게이트웨이 (채팅 · 스터디룸 · AI 진행률)
-│  │  │  ├─ ai-jobs/          #   ai_jobs 등록 · 변화 감지 · 결과 반영
+│  │  │  ├─ ai-jobs/  quiz-sets/  review-reminders/
 │  │  │  └─ clients/          #   FastAPI 호출, Blob 클라이언트
 │  │  └─ test/
 │  └─ ai/                     # FastAPI AI 서버
@@ -83,9 +88,9 @@ NoteLink/
 │     └─ tests/
 ├─ packages/
 │  └─ shared/                 # 모바일·Node 공용: zod 스키마, 상수, 열거값, 타입
-├─ infra/                     # 로컬 개발용 docker-compose (MongoDB, Azurite)
+├─ scripts/                   # env-vault(Key Vault ↔ .env), 배포 · 운영 스크립트
 ├─ docs/                      # 규칙 · 구조 · API 문서
-└─ .github/workflows/         # CI(lint · typecheck · test), 배포
+└─ .github/workflows/         # CI(lint · typecheck · build · test), 배포, Codex 리뷰
 ```
 
 ---
@@ -147,14 +152,29 @@ export PATH=$PATH:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools
 - iOS 시뮬레이터: `cd apps/mobile` → `npx expo run:ios`
 - Android 앱: `cd apps/mobile` → `npx expo run:android`
 
-### 프로젝트 실행 (저장소 세팅 완료 후)
+### 프로젝트 실행
 
 ```bash
 git clone <저장소 주소>
 cd NoteLink
 npm install
-docker compose -f infra/docker-compose.yml up -d
 ```
+
+로컬 MongoDB(`localhost:27017`)가 필요합니다. `infra/docker-compose.yml`은 아직 없으므로 직접 띄웁니다. 공부 세션 시작 · 종료 등이 트랜잭션을 쓰므로 복제 세트(`--replSet`)로 띄웁니다(예: Docker).
+
+```bash
+docker run -d --rm --name notelink-mongo -p 27017:27017 mongo:8.0 --replSet rs0 --bind_ip_all
+docker exec notelink-mongo mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })'
+```
+
+서버 환경 변수는 팀 Key Vault에서 받습니다. Azure CLI로 `az login --tenant <팀 테넌트 ID>` 한 뒤 실행합니다(자세한 내용은 5장 「버전 · 보안」).
+
+```bash
+scripts/env-vault.sh pull api      # Key Vault → apps/api/.env
+scripts/env-vault.sh pull ai       # Key Vault → apps/ai/.env
+```
+
+Key Vault에 접근할 수 없으면 `apps/api/.env.production` · `apps/ai/.env.production`을 복사해 각 줄 아래 `# 로컬:` 값으로 바꾼 `.env`를 둡니다(커밋하지 않음).
 
 AI 서버용 가상환경 (Windows는 `py -3.13`, `apps\ai\.venv\Scripts\pip`)
 
@@ -190,7 +210,7 @@ npm run dev:mobile   # 앱 개발 서버
 | 안드로이드 · 링크(APK) | Expo 계정                                           | `npm run build:android:local` 또는 `build:android:server` | 빌드가 끝나면 나오는 링크 · QR로 받아 설치                                                                                          |
 | 아이폰 · USB           | Mac + Xcode, 무료 Apple ID                          | `npm run ios:device`                                      | 연결한 아이폰에 설치(매번 `ios/` 폴더를 무료 계정용으로 다시 만든다). **무료 계정은 7일마다 다시 설치**해야 하고 푸시 알림은 빠진다 |
 
-서버(개발 배포)가 아직 없으면 **기기 저장 모드**로 빌드합니다. 고친 내용은 먼저 커밋합니다(EAS는 git에 커밋된 상태를 올립니다).
+**서버 연결** 빌드는 `apps/mobile/.env.production`의 개발 배포 서버(`notelink-api-dev`)를 씁니다. 서버 없이 확인할 때는 **기기 저장 모드**로 빌드합니다. 고친 내용은 먼저 커밋합니다(EAS는 git에 커밋된 상태를 올립니다).
 
 #### 처음 한 번
 
@@ -258,7 +278,7 @@ Apple 개발자 계정이 있어야 합니다. 등록한 기기에 바로 까는
 ### Git
 
 - 브랜치: `main` ← `develop` ← `feature/FR-번호-설명`
-- **디자인 개편 통합 브랜치**: 모바일 디자인 개편(#140)은 화면이 반쯤 바뀐 상태로 `develop`에 섞이지 않도록 단계 PR을 `design/redesign`에 모은 뒤, 다 모이면 `develop`으로 PR 하나로 합칩니다. 이 브랜치에는 승인 · CI 병합 조건이 없고, `develop`을 주기적으로 합쳐 따라갑니다. 단계 PR의 `Closes`는 이슈를 닫지 않으니 최종 `develop` PR에서 닫습니다.
+- **디자인 개편 통합 브랜치**: 모바일 디자인 개편(#140)은 화면이 반쯤 바뀐 상태로 `develop`에 섞이지 않도록 단계 PR을 `design/redesign`에 모은 뒤, 다 모이면 `develop`으로 PR 하나로 합칩니다. `#240`(2026-11-10)으로 `develop`에 병합되어 지금은 없는 브랜치입니다. 이 브랜치에는 승인 · CI 병합 조건이 없고, `develop`을 주기적으로 합쳐 따라갑니다. 단계 PR의 `Closes`는 이슈를 닫지 않으니 최종 `develop` PR에서 닫습니다.
 - **기능 하나당 브랜치 하나**: 최신 `origin/develop`에서 기능 브랜치를 만들고 구현 · 테스트 · 리뷰 수정까지 같은 브랜치에서 진행한 뒤 `develop`으로 PR을 보냅니다. 기능 브랜치에서 다른 기능 브랜치를 파생하거나, 미병합 기능 브랜치를 가져와 작업을 쌓지 않습니다.
 - **독립 병합**: 기능 PR은 다른 미병합 PR 없이 최신 `develop`에 단독으로 합쳐도 빌드 · 테스트가 통과해야 합니다. 다른 기능의 구현 파일을 직접 가져오는 대신 공용 계약과 화면 경로로 연결하고, 아직 등록되지 않은 화면은 준비 중으로 안내합니다. 공통 기반을 여러 PR에 포함해야 하는 이행 기간에는 해당 파일 내용을 동일하게 유지합니다.
 - **작업 시작 전**: 현재 브랜치 · 미커밋 변경 · 최신 `origin/develop` 대비 커밋을 확인합니다. 미커밋 작업을 보존하고, 이전 기능의 미병합 커밋이 섞인 브랜치를 새 기능의 출발점으로 쓰지 않습니다.
@@ -308,16 +328,22 @@ Apple 개발자 계정이 있어야 합니다. 등록한 기기에 바로 까는
 | 항목             | 결정                                            |
 | ---------------- | ----------------------------------------------- |
 | 실시간 통신      | Socket.IO 직접 (App Service에서 WebSocket 켜기) |
-| 캠 · 음성 스터디 | 이번 학기 개발 (LiveKit Cloud)                  |
+| 캠 · 음성 스터디 | LiveKit Cloud (스터디룸 화상 · 음성)         |
 | 앱 차단          | Android 먼저, iOS는 Apple 승인 후               |
 | 소셜 로그인      | 개발용 테스트 키부터 (카카오 · 네이버 · Google) |
 | 결제             | 나중에 개발 (포인트 충전 · 요금제 결제만 미룸)  |
 
 ## 7. 남은 일
 
-- [ ] 요금제별 AI 사용 한도 — 요금제 기능 개발 때
-- [ ] 필기 인식 비교 테스트 (Claude만 vs Document Intelligence + Claude) — 노트 개발 첫 주
-- [ ] 캠 · 음성 스터디 화면 설계 — 스터디룸 담당
-- [ ] 요구사항 FR-24의 하루 기준 시각을 자정으로 수정
-- [ ] viseme ↔ FR-56 입 모양 연결표 — 아바타 담당
-- [ ] 결제 방식 — 결제 개발 시작 때
+- [x] 캠 · 음성 스터디 화면 — 스터디룸에서 LiveKit으로 구현
+- [x] 하루 기준 시각을 자정으로 (`DAY_RESET_HOUR = 0`, 서울 기준)
+- [x] 필기 · 문서 글자 인식 — Azure AI Document Intelligence로 구현
+- [ ] 요금제별 AI 사용 한도 — 요금제(Free · Pro · MAX) 화면은 있고 한도 적용은 전
+- [ ] 결제 연동 — 유료 요금제(Pro · MAX) 전환 · 포인트 충전 (지금은 Free만 변경 가능)
+- [ ] viseme 파일 연동 — 아바타 입 모양은 지금 단어 시각과 한글 모음으로 앱에서 계산
+
+---
+
+## 라이선스
+
+MIT © 2026 teamNoteLink — [LICENSE](LICENSE)
